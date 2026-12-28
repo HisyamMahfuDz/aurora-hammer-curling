@@ -146,7 +146,7 @@ function drawControls(now) {
   // Weight meter with call zones.
   const mx = 660, mw = 330;
   c.font = '800 13px system-ui'; c.fillStyle = '#9fd8ff';
-  c.fillText('WEIGHT  (↑ ↓ or wheel)   ' + g.power.toFixed(2), mx, 640);
+  c.fillText('WEIGHT (↑↓ / wheel): ' + g.power.toFixed(2), mx, 626);
   rr(c, mx, 650, mw, 20, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
   const zones = [[2.6, 3.05, '#57c7ff', 'GUARD'], [3.05, 3.6, '#69e58f', 'DRAW'], [3.9, 4.7, '#ff7a5c', 'HIT']];
   zones.forEach(([a, b, col, lab]) => {
@@ -292,8 +292,11 @@ function stageShot(kind) {
     put(0, 31.8, -0.85, 4.4);
     const live = put(0, 26.4, -0.55, 0.8);
     live.moving = true; live.vx = 1.35; live.vy = 0.16; live.spin = 1;
-    for (let i = 0; i <= 26; i++)
-      live.trail.push({ x: 19.5 + i * 0.27, y: -1.25 + i * 0.027 + Math.sin(i / 5) * 0.05, sweep: i > 13 ? 1 : 0 });
+    // Long brush trail: pale unswept curl, then teal swept ice bending back.
+    for (let i = 0; i <= 44; i++) {
+      const bend = i < 24 ? -1.55 + i * 0.045 : -0.47 - (i - 24) * 0.004;
+      live.trail.push({ x: 14.6 + i * 0.27, y: bend, sweep: i > 24 ? 1 : 0 });
+    }
     g.active = live; g.sweep = 1; g.phase = 'sliding';
     g.stonesLeft = [3, 4];
     g.message = 'End 3 · Aurora sweeping hard — the line bends back toward the button.';

@@ -195,9 +195,9 @@ export function drawScoreboard(c, g) {
   });
 }
 export function drawHouseCam(c, stones) {
-  const cx = 1128, cy = 196, scale = 52;
+  const cx = 1146, cy = 186, scale = 46;
   c.save();
-  rr(c, cx - 108, cy - 108, 216, 232, 16);
+  rr(c, cx - 96, cy - 96, 192, 208, 16);
   c.fillStyle = 'rgba(8,22,40,.88)'; c.fill();
   c.strokeStyle = 'rgba(120,200,255,.45)'; c.lineWidth = 1.6; c.stroke();
   c.font = '800 13px system-ui'; c.fillStyle = '#9fd8ff'; c.textAlign = 'center';
