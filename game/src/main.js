@@ -3,8 +3,10 @@
 // hammer to the team that did not score, closest stones count.
 import { SHEET, makeStone, stepStone, collide, scoreEnd, shotStone, speed } from './physics.js';
 import { planShot, launchFor, CALL_LABEL } from './ai.js';
-import { W, H, px, py, TEAMS, drawBackdrop, drawSheet, drawStone, drawTrail,
-         drawSweepers, drawScoreboard, drawHouseCam, rr } from './render.js';
+import { nextHammer, endOutcome, isExtraEnd, guardProtected, hogViolation,
+         countingStones } from './rules.js';
+import { W, H, px, py, invY, TEAMS, drawBackdrop, drawSheet, drawStone, drawTrail,
+         drawSweepers, drawScoreboard, rr } from './render.js';
 import { unlockAudio, setRumble, clack, chime } from './audio.js';
 
 const canvas = document.getElementById('game');
@@ -25,10 +27,15 @@ const g = {
   stones: [], stonesLeft: [8, 8], turn: 0, thrown: 0,
   aimY: 0, power: 3.28, spin: 1, call: 0, sweep: 0, sweepHeld: false,
   active: null, banner: '', bannerSub: '', bannerUntil: 0, aiTimer: 0,
+  touched: false, preThrow: [],
   message: 'Click or press Enter to start the match.',
 };
+// Virtual clock: advanceTime() (test hook) drives the same update loop
+// deterministically instead of waiting on wall-clock animation frames.
+let vnow = null;
+const nowMs = () => (vnow === null ? performance.now() : vnow);
 function announce(text, sub, ms = 2600) {
-  g.banner = text; g.bannerSub = sub || ''; g.bannerUntil = performance.now() + ms;
+  g.banner = text; g.bannerSub = sub || ''; g.bannerUntil = nowMs() + ms;
   status.textContent = text + '. ' + g.bannerSub;
 }
 function newMatch() {
@@ -38,10 +45,14 @@ function newMatch() {
 function startEnd() {
   g.stones = []; g.stonesLeft = [8, 8]; g.thrown = 0;
   g.turn = g.hammer === 0 ? 1 : 0;              // hammer team throws last
-  g.phase = g.turn === 0 ? 'aim' : 'ai-wait'; g.aiTimer = performance.now() + 900;
+  g.phase = g.turn === 0 ? 'aim' : 'ai-wait'; g.aiTimer = nowMs() + 900;
   g.message = g.turn === 0 ? 'Your stone: aim with the mouse.' : 'Basalt throws first — hammer stays with you.';
 }
 function throwStone(team, angle, power, spin, label) {
+  // Snapshot resting stones: the five-rock rule may need to put a guard back.
+  g.preThrow = g.stones.filter(s => !s.dead)
+    .map(s => ({ stone: s, x: s.x, y: s.y }));
+  g.touched = false;
   const s = makeStone(team, SHEET.hackX, 0);
   s.vx = Math.cos(angle) * power; s.vy = Math.sin(angle) * power;
   s.spin = spin; s.moving = true; s.trail = [{ x: s.x, y: s.y, sweep: 0 }];
@@ -60,39 +71,72 @@ function aiThrow() {
   throwStone(1, shot.angle, shot.power, shot.spin, 'BASALT CALLS: ' + CALL_LABEL[plan.call]);
 }
 function settle() {
+  const delivered = g.active;
   g.active = null; setRumble(0, false);
-  // Hog-line violation: a stone that never crossed the far hog and touched
-  // nothing is removed (simplified: still short of the guard zone).
-  const last = g.stones[g.stones.length - 1];
-  if (last && !last.dead && last.x < SHEET.hogX + 6 && g.thrown > 2) {
-    last.dead = true; announce('HOGGED — STONE REMOVED', 'Too light: it never reached the play. Add weight.');
+  // Five-rock rule: through the first five stones, removing an opponent
+  // guard from the free-guard zone is illegal — the guard goes back where
+  // it rested and the delivered stone is taken out of play.
+  let ruled = false;
+  if (delivered) {
+    for (const snap of g.preThrow) {
+      const before = { ...snap.stone, x: snap.x, y: snap.y, dead: false };
+      if (snap.stone.dead && guardProtected(before, delivered.team, g.thrown)) {
+        snap.stone.dead = false;
+        snap.stone.x = snap.x; snap.stone.y = snap.y;
+        snap.stone.vx = 0; snap.stone.vy = 0; snap.stone.moving = false;
+        delivered.dead = true; delivered.moving = false;
+        announce('FREE-GUARD VIOLATION — GUARD RESTORED',
+          'Five-rock rule: guards cannot be removed in the first five stones. Delivered stone is out.');
+        ruled = true;
+        break;
+      }
+    }
+  }
+  // Hog-line rule: short of the far hog without touching a stone in play
+  // means the delivered stone comes off.
+  if (!ruled && delivered && hogViolation(delivered, g.touched)) {
+    delivered.dead = true;
+    announce('HOGGED — STONE REMOVED', 'Too light: it never crossed the hog line. Add weight.');
   }
   g.stones = g.stones.filter(s => !s.dead || s.trail.length > 4);
   if (g.stonesLeft[0] + g.stonesLeft[1] === 0) return finishEnd();
   g.turn = g.stonesLeft[1 - g.turn] > 0 ? 1 - g.turn : g.turn;
   if (g.turn === 0) { g.phase = 'aim'; g.message = 'Your stone — read the house, pick a call.'; }
-  else { g.phase = 'ai-wait'; g.aiTimer = performance.now() + 1100; g.message = 'Basalt skip is reading the house…'; }
+  else { g.phase = 'ai-wait'; g.aiTimer = nowMs() + 1100; g.message = 'Basalt skip is reading the house…'; }
 }
 function finishEnd() {
   const r = scoreEnd(g.stones);
   const pts = [0, 0];
-  if (r.team !== null) { pts[r.team] = r.points; g.score[r.team] += r.points; g.hammer = 1 - r.team; }
+  if (r.team !== null) { pts[r.team] = r.points; g.score[r.team] += r.points; }
+  // Blank end keeps the hammer; a scored end passes it to the other team.
+  g.hammer = nextHammer(g.hammer, r);
   g.endScores[g.end - 1] = pts;
   chime(r.team === 0);
-  if (g.end >= 4) {
+  const outcome = endOutcome(g.end, g.score);
+  if (outcome === 'match-end') {
     g.phase = 'match-end';
     const win = g.score[0] > g.score[1];
-    announce(win ? 'AURORA WINS THE MATCH!' : g.score[0] === g.score[1] ? 'A DRAWN MATCH' : 'BASALT TAKES THE MATCH',
-      'Final: Aurora ' + g.score[0] + ' — ' + g.score[1] + ' Basalt. Click / Enter for a rematch.', 999999);
+    announce(win ? 'AURORA WINS THE MATCH!' : 'BASALT TAKES THE MATCH',
+      'Final: Aurora ' + g.score[0] + ' — ' + g.score[1] + ' Basalt' +
+      (isExtraEnd(g.end) ? ' after an extra end' : '') + '. Click / Enter for a rematch.', 999999);
     return;
   }
   g.phase = 'end-break';
-  announce(r.team === null ? 'BLANK END — NO SCORE' :
-      TEAMS[r.team].short + ' SCORES ' + r.points + (r.points > 1 ? ' POINTS' : ' POINT'),
-    'End ' + g.end + ' done · Aurora ' + g.score[0] + ' — ' + g.score[1] + ' Basalt · hammer to ' +
-    TEAMS[g.hammer].short + '. Click / Enter for end ' + (g.end + 1) + '.', 999999);
+  const head = r.team === null
+    ? 'BLANK END — NO SCORE, HAMMER STAYS WITH ' + TEAMS[g.hammer].short
+    : TEAMS[r.team].short + ' SCORES ' + r.points + (r.points > 1 ? ' POINTS' : ' POINT');
+  const next = outcome === 'extra-end'
+    ? 'Tied after ' + g.end + ' ends — EXTRA END decides it. Click / Enter to play it.'
+    : 'Click / Enter for ' + (isExtraEnd(g.end + 1) ? 'the extra end' : 'end ' + (g.end + 1)) + '.';
+  announce(head,
+    (isExtraEnd(g.end) ? 'Extra end' : 'End ' + g.end) + ' done · Aurora ' + g.score[0] +
+    ' — ' + g.score[1] + ' Basalt · hammer to ' + TEAMS[g.hammer].short + '. ' + next, 999999);
 }
-function nextEnd() { g.end++; startEnd(); announce('END ' + g.end, 'Hammer: ' + TEAMS[g.hammer].name); }
+function nextEnd() {
+  g.end++; startEnd();
+  announce(isExtraEnd(g.end) ? 'EXTRA END — WINNER TAKES THE MATCH' : 'END ' + g.end,
+    'Hammer: ' + TEAMS[g.hammer].name + ' · Aurora ' + g.score[0] + ' — ' + g.score[1] + ' Basalt');
+}
 
 // Predicted line for the aim guide: simulate the same physics silently.
 function predict() {
@@ -119,7 +163,10 @@ function update(now) {
     for (const s of g.stones) if (!s.dead) stepStone(s, 1 / 180, s === g.active ? g.sweep : 0);
     for (let i = 0; i < g.stones.length; i++)
       for (let j = i + 1; j < g.stones.length; j++) {
-        const hit = collide(g.stones[i], g.stones[j]);
+        const a = g.stones[i], b = g.stones[j];
+        if ((a === g.active || b === g.active) && !a.dead && !b.dead &&
+            Math.hypot(a.x - b.x, a.y - b.y) < SHEET.stoneR * 2 + 0.01) g.touched = true;
+        const hit = collide(a, b);
         if (hit > 0.12) clack(hit);
       }
   }
@@ -127,63 +174,64 @@ function update(now) {
   if (!g.stones.some(s => s.moving && !s.dead)) settle();
 }
 function drawControls(now) {
-  rr(c, 26, 580, 1228, 126, 16);
+  rr(c, 14, 566, 1252, 140, 16);
   c.fillStyle = 'rgba(8,22,40,.9)'; c.fill();
   c.strokeStyle = 'rgba(120,200,255,.4)'; c.lineWidth = 1.6; c.stroke();
   c.font = '800 16px system-ui'; c.fillStyle = '#fff';
-  c.fillText(g.message, 48, 610);
+  c.fillText(g.message, 36, 596);
   // Call buttons.
   CALLS.forEach((call, i) => {
-    const x = 48 + i * 196;
-    rr(c, x, 626, 182, 62, 12);
+    const x = 36 + i * 196;
+    rr(c, x, 610, 182, 64, 12);
     c.fillStyle = g.call === i ? '#e33f4e' : 'rgba(255,255,255,.09)'; c.fill();
     c.strokeStyle = g.call === i ? '#ffb3ba' : 'rgba(255,255,255,.25)'; c.stroke();
     c.font = '900 19px system-ui'; c.fillStyle = '#fff';
-    c.fillText((i + 1) + ' · ' + call.label, x + 16, 654);
+    c.fillText((i + 1) + ' · ' + call.label, x + 16, 640);
     c.font = '700 12.5px system-ui'; c.fillStyle = '#d7ecff';
-    c.fillText(call.hint, x + 16, 675);
+    c.fillText(call.hint, x + 16, 662);
   });
   // Weight meter with call zones.
   const mx = 660, mw = 330;
   c.font = '800 13px system-ui'; c.fillStyle = '#9fd8ff';
-  c.fillText('WEIGHT (↑↓ / wheel): ' + g.power.toFixed(2), mx, 626);
-  rr(c, mx, 650, mw, 20, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
+  c.fillText('WEIGHT (↑↓ / wheel): ' + g.power.toFixed(2), mx, 610);
+  rr(c, mx, 634, mw, 22, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
   const zones = [[2.6, 3.05, '#57c7ff', 'GUARD'], [3.05, 3.6, '#69e58f', 'DRAW'], [3.9, 4.7, '#ff7a5c', 'HIT']];
   zones.forEach(([a, b, col, lab]) => {
     const x = mx + (a - 2.4) / 2.4 * mw, w = (b - a) / 2.4 * mw;
-    rr(c, x, 650, w, 20, 6); c.fillStyle = col; c.globalAlpha = 0.75; c.fill(); c.globalAlpha = 1;
+    rr(c, x, 634, w, 22, 6); c.fillStyle = col; c.globalAlpha = 0.75; c.fill(); c.globalAlpha = 1;
     c.font = '800 10.5px system-ui'; c.fillStyle = '#10233c'; c.textAlign = 'center';
-    c.fillText(lab, x + w / 2, 664); c.textAlign = 'left';
+    c.fillText(lab, x + w / 2, 649); c.textAlign = 'left';
   });
   const needle = mx + (g.power - 2.4) / 2.4 * mw;
   c.fillStyle = '#fff'; c.beginPath();
-  c.moveTo(needle, 644); c.lineTo(needle - 7, 632); c.lineTo(needle + 7, 632); c.fill();
-  c.fillRect(needle - 1.6, 646, 3.2, 30);
+  c.moveTo(needle, 628); c.lineTo(needle - 7, 616); c.lineTo(needle + 7, 616); c.fill();
+  c.fillRect(needle - 1.6, 630, 3.2, 32);
   // Curl + sweep indicators.
   c.font = '800 14px system-ui'; c.fillStyle = '#fff';
-  c.fillText('CURL (Q/E): ' + (g.spin > 0 ? '↪ bends right late' : '↩ bends left late'), 1024, 640);
-  rr(c, 1024, 650, 200, 20, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
-  if (g.sweep > 0.02) { rr(c, 1024, 650, 200 * g.sweep, 20, 9); c.fillStyle = '#00c8c8'; c.fill(); }
+  c.fillText('CURL (Q/E): ' + (g.spin > 0 ? '↪ bends right late' : '↩ bends left late'), 1024, 624);
+  rr(c, 1024, 634, 200, 22, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
+  if (g.sweep > 0.02) { rr(c, 1024, 634, 200 * g.sweep, 22, 9); c.fillStyle = '#00c8c8'; c.fill(); }
   c.font = '800 11.5px system-ui'; c.fillStyle = '#d7ecff';
-  c.fillText(g.phase === 'sliding' ? 'SWEEP! hold mouse / S' : 'sweep meter', 1036, 664);
+  c.fillText(g.phase === 'sliding' ? 'SWEEP! hold mouse / S' : 'sweep meter', 1036, 649);
   c.font = '700 13px system-ui'; c.fillStyle = '#8fb6d9';
-  c.fillText('Mouse aim · 1/2/3 call · Space throw · hold mouse/S sweep · R restart', 660, 696);
+  c.fillText('Mouse aim · 1/2/3 call · Space throw · hold mouse/S sweep · R restart', 660, 690);
 }
 function drawAim() {
   if (g.phase !== 'aim') return;
   const pts = predict();
   pts.forEach((p, i) => {
-    c.beginPath(); c.arc(px(p.x), py(p.y), i === pts.length - 1 ? 9 : 4.2, 0, 6.29);
-    c.fillStyle = i === pts.length - 1 ? 'rgba(227,63,78,.85)' : 'rgba(227,63,78,.55)'; c.fill();
+    if (p.x < 11.2) return;
+    c.beginPath(); c.arc(px(p.x), py(p.y), i === pts.length - 1 ? 11 : 5, 0, 6.29);
+    c.fillStyle = i === pts.length - 1 ? 'rgba(227,63,78,.9)' : 'rgba(227,63,78,.55)'; c.fill();
   });
   // Broom target where the skip stands.
   const bx = px(SHEET.teeX), by = py(g.aimY);
-  c.strokeStyle = '#007d86'; c.lineWidth = 4; c.lineCap = 'round';
-  c.beginPath(); c.moveTo(bx, by - 34); c.lineTo(bx, by + 4); c.stroke();
-  rr(c, bx - 15, by + 2, 30, 9, 4); c.fillStyle = '#00b8b8'; c.fill();
-  c.font = '800 12px system-ui'; c.fillStyle = '#007d86'; c.textAlign = 'center';
-  c.fillText('BROOM', bx, by - 42); c.textAlign = 'left';
-  drawStone(c, makeStone(0, SHEET.hackX, 0));
+  c.strokeStyle = '#007d86'; c.lineWidth = 5; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(bx, by - 42); c.lineTo(bx, by + 4); c.stroke();
+  rr(c, bx - 19, by + 2, 38, 11, 4); c.fillStyle = '#00b8b8'; c.fill();
+  c.font = '900 14px system-ui'; c.fillStyle = '#007d86'; c.textAlign = 'center';
+  c.fillText('BROOM', bx, by - 52); c.textAlign = 'left';
+  drawStone(c, makeStone(0, 12.1, 0));
 }
 function draw(now) {
   drawBackdrop(c, now);
@@ -191,40 +239,42 @@ function draw(now) {
   for (const s of g.stones) if (!s.dead) drawTrail(c, s);
   drawAim();
   const shot = shotStone(g.stones);
-  for (const s of g.stones) if (!s.dead) drawStone(c, s, { shot: s === shot && g.phase !== 'aim' });
+  const counting = countingStones(g.stones);
+  for (const s of g.stones) if (!s.dead)
+    drawStone(c, s, { shot: s === shot && g.phase !== 'aim', counting: counting.includes(s) });
   if (g.active) drawSweepers(c, g.active, g.sweep, now);
-  drawHouseCam(c, g.stones);
-  drawScoreboard(c, g);
+  drawScoreboard(c, g, counting);
   drawControls(now);
   if (g.phase === 'title') {
-    rr(c, 290, 168, 700, 330, 22); c.fillStyle = 'rgba(6,18,36,.92)'; c.fill();
+    rr(c, 290, 186, 700, 300, 22); c.fillStyle = 'rgba(6,18,36,.92)'; c.fill();
     c.strokeStyle = 'rgba(120,220,255,.6)'; c.lineWidth = 2; c.stroke();
     c.textAlign = 'center';
     c.font = '900 58px system-ui'; c.fillStyle = '#fff';
-    c.fillText('AURORA HAMMER', 640, 248);
+    c.fillText('AURORA HAMMER', 640, 264);
     c.font = '800 20px system-ui'; c.fillStyle = '#7ee8c7';
-    c.fillText('C U R L I N G   U N D E R   T H E   L I G H T S', 640, 282);
+    c.fillText('C U R L I N G   U N D E R   T H E   L I G H T S', 640, 298);
     c.font = '600 18px system-ui'; c.fillStyle = '#d7ecff';
-    c.fillText('Aim the broom, set the weight, choose the curl —', 640, 330);
-    c.fillText('then sweep to bend the line into the house.', 640, 358);
-    c.fillText('Draws, guards, freezes and take-outs vs the Basalt skip.', 640, 386);
+    c.fillText('Aim the broom, set the weight, choose the curl —', 640, 344);
+    c.fillText('then sweep to bend the line into the house.', 640, 372);
+    c.fillText('Draws, guards, freezes and take-outs vs the Basalt skip.', 640, 400);
     c.font = '900 22px system-ui'; c.fillStyle = '#ffd94d';
-    c.fillText('CLICK OR PRESS ENTER TO PLAY', 640, 446);
+    c.fillText('CLICK OR PRESS ENTER TO PLAY', 640, 454);
     c.textAlign = 'left';
   } else if (now < g.bannerUntil && g.banner) {
     const w = Math.max(560, g.banner.length * 17);
-    rr(c, 640 - w / 2, 492, w, 74, 16);
+    rr(c, 640 - w / 2, 500, w, 60, 16);
     c.fillStyle = 'rgba(6,18,36,.9)'; c.fill();
     c.strokeStyle = 'rgba(255,217,77,.65)'; c.lineWidth = 1.8; c.stroke();
     c.textAlign = 'center';
     c.font = '900 27px system-ui'; c.fillStyle = '#ffd94d';
-    c.fillText(g.banner, 640, 526);
+    c.fillText(g.banner, 640, 529);
     c.font = '600 15.5px system-ui'; c.fillStyle = '#d7ecff';
     c.fillText(g.bannerSub, 640, 552);
     c.textAlign = 'left';
   }
 }
-function frame(now) { update(now); draw(now); requestAnimationFrame(frame); }
+// Screenshot scenes hold their staged state; live play updates normally.
+function frame(now) { if (!SHOT) update(now); draw(now); requestAnimationFrame(frame); }
 function resize() {
   const dpr = Math.min(2, devicePixelRatio || 1);
   canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
@@ -240,7 +290,7 @@ function toGame(e) {
 }
 canvas.addEventListener('pointermove', e => {
   const p = toGame(e);
-  if (g.phase === 'aim') g.aimY = Math.max(-2.1, Math.min(2.1, (p.y - 318) / 54));
+  if (g.phase === 'aim') g.aimY = Math.max(-2.1, Math.min(2.1, invY(p.y)));
 });
 canvas.addEventListener('pointerdown', e => {
   unlockAudio();
@@ -250,7 +300,7 @@ canvas.addEventListener('pointerdown', e => {
   if (g.phase === 'sliding') { g.sweepHeld = true; return; }
   if (g.phase === 'aim') {
     for (let i = 0; i < 3; i++)
-      if (p.x > 48 + i * 196 && p.x < 230 + i * 196 && p.y > 626 && p.y < 688) {
+      if (p.x > 36 + i * 196 && p.x < 218 + i * 196 && p.y > 610 && p.y < 674) {
         g.call = i; g.power = CALLS[i].power; return;
       }
     playerThrow();
@@ -289,13 +339,13 @@ function stageShot(kind) {
   if (kind === 'cover' || kind === 'play') {
     put(1, 34.1, 0.42, 1.2); put(0, 34.85, -0.5, 2.6); put(0, 35.6, 0.75, 0.4);
     put(1, 33.2, -1.05, 3.4); put(0, 36.4, -0.15, 5.1); put(1, 30.6, 0.3, 2.2);
-    put(0, 31.8, -0.85, 4.4);
+    put(0, 31.8, -0.85, 4.4); put(1, 37.3, 1.0, 0.9);
     const live = put(0, 26.4, -0.55, 0.8);
     live.moving = true; live.vx = 1.35; live.vy = 0.16; live.spin = 1;
     // Long brush trail: pale unswept curl, then teal swept ice bending back.
-    for (let i = 0; i <= 44; i++) {
-      const bend = i < 24 ? -1.55 + i * 0.045 : -0.47 - (i - 24) * 0.004;
-      live.trail.push({ x: 14.6 + i * 0.27, y: bend, sweep: i > 24 ? 1 : 0 });
+    for (let i = 0; i <= 52; i++) {
+      const bend = i < 28 ? -1.7 + i * 0.045 : -0.44 - (i - 28) * 0.005;
+      live.trail.push({ x: 12.7 + i * 0.265, y: bend, sweep: i > 28 ? 1 : 0 });
     }
     g.active = live; g.sweep = 1; g.phase = 'sliding';
     g.stonesLeft = [3, 4];
@@ -303,7 +353,8 @@ function stageShot(kind) {
     announce('SWEEP! DRAW TO THE BUTTON', 'Basalt holds shot (gold, dashed) — this stone must curl inside it.');
   } else if (kind === 'aim') {
     put(1, 34.2, 0.35, 1.2); put(0, 35.3, -0.8, 2.6); put(1, 30.7, -0.25, 3.4);
-    put(0, 33.4, 1.15, 0.4); put(1, 36.2, 0.9, 5.1);
+    put(0, 33.4, 1.15, 0.4); put(1, 36.2, 0.9, 5.1); put(0, 31.9, 0.95, 2.0);
+    put(1, 37.4, -0.7, 4.1);
     g.phase = 'aim'; g.turn = 0; g.stonesLeft = [5, 5]; g.aimY = -0.85; g.power = 3.28; g.spin = 1;
     g.message = 'Your call: DRAW around the guard — broom wide, curl brings it home.';
     announce('END 3 · YOUR STONE', 'Dotted line is the predicted curl. Space / click to throw.');
@@ -317,15 +368,32 @@ function stageShot(kind) {
     announce('AURORA SCORES 3 POINTS', 'End 3 done · Aurora 7 — 3 Basalt · hammer to BAS. Click / Enter for end 4.', 999999);
   } else if (kind === 'takeout') {
     put(1, 34.35, 0.18, 1.2); put(0, 35.4, -0.9, 2.6); put(1, 33.3, 1.05, 3.4);
-    put(0, 36.1, 0.7, 0.4);
+    put(0, 36.1, 0.7, 0.4); put(1, 30.8, -0.6, 2.2); put(0, 37.2, -0.25, 5.0);
     const live = put(0, 31.9, 0.02, 0.8);
     live.moving = true; live.vx = 2.6; live.vy = 0.05; live.spin = -1;
-    for (let i = 0; i <= 22; i++)
-      live.trail.push({ x: 25.8 + i * 0.28, y: 0.55 - i * 0.024, sweep: 0 });
+    for (let i = 0; i <= 26; i++)
+      live.trail.push({ x: 24.6 + i * 0.28, y: 0.62 - i * 0.023, sweep: i > 18 ? 1 : 0 });
     g.active = live; g.phase = 'sliding'; g.stonesLeft = [2, 3]; g.call = 2; g.power = 4.35;
     g.message = 'Take-out weight: peel the gold shot stone clean out of the house.';
     announce('TAKE-OUT INCOMING!', 'Hit weight 4.35 — nose-on contact sends shot stone through the back.');
   }
 }
 if (SHOT) stageShot(SHOT);
+
+// Test hooks (develop-web-game loop): read real state as text, and step
+// the simulation deterministically without waiting on animation frames.
+window.render_game_to_text = () => JSON.stringify({
+  phase: g.phase, end: g.end, extraEnd: isExtraEnd(g.end), hammer: g.hammer,
+  score: g.score, endScores: g.endScores, stonesLeft: g.stonesLeft,
+  thrown: g.thrown, turn: g.turn, banner: g.banner,
+  stones: g.stones.filter(s => !s.dead)
+    .map(s => ({ team: s.team, x: +s.x.toFixed(2), y: +s.y.toFixed(2), moving: s.moving })),
+  counting: countingStones(g.stones).length,
+});
+window.advanceTime = ms => {
+  if (vnow === null) vnow = performance.now();
+  const steps = Math.max(1, Math.round(ms / (1000 / 60)));
+  for (let i = 0; i < steps; i++) { vnow += 1000 / 60; update(vnow); }
+  draw(vnow);
+};
 requestAnimationFrame(frame);
