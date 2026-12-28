@@ -1,7 +1,10 @@
 // Aurora Hammer — sheet geometry and stone physics.
 // Coordinates are sheet metres: x runs hack -> house, y across the sheet.
+// Real sheet proportions at the playing end: the far hog line sits
+// 6.4 m (21 ft) in front of the tee, so with teeX 34.5 the hog is at
+// 28.1 — guards live in that 6.4 m free-guard stretch, not half the rink.
 export const SHEET = {
-  length: 42, width: 5.2, hackX: 3.2, hogX: 12.5, teeX: 34.5,
+  length: 42, width: 5.2, hackX: 3.2, hogX: 28.1, teeX: 34.5,
   backX: 38.6, houseR: 1.83, stoneR: 0.145, guardX: 29.6,
 };
 export const RINGS = [1.83, 1.22, 0.61, 0.15];

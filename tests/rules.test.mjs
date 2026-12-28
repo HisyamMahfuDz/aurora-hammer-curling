@@ -37,12 +37,22 @@ test('decided match ends; early ends just advance', () => {
   assert.equal(endOutcome(3, [3, 3]), 'next-end');
 });
 
+test('sheet geometry: far hog line is 6.4 m in front of the tee', () => {
+  // Independent of the constants under test: a real sheet puts the hog
+  // 21 ft = 6.4 m before the tee. Asserting SHEET.hogX against itself
+  // would pass even with the old 12.5 m hog (22 m of "free-guard zone").
+  assert.ok(Math.abs((SHEET.teeX - SHEET.hogX) - 6.4) < 0.01,
+    'tee-hog distance is ' + (SHEET.teeX - SHEET.hogX) + ' m, want 6.4');
+  assert.ok(SHEET.hogX > 27 && SHEET.hogX < 29, 'hogX ' + SHEET.hogX);
+});
+
 test('free-guard zone is hog-to-tee, house excluded', () => {
   assert.equal(inFreeGuardZone(stone(1, 30.6, 0.3)), true);    // classic guard
   assert.equal(inFreeGuardZone(stone(1, 34.5, 0)), false);     // on the button
   assert.equal(inFreeGuardZone(stone(1, 33.4, 0)), false);     // in the house
   assert.equal(inFreeGuardZone(stone(1, 36.5, 0)), false);     // behind tee
-  assert.equal(inFreeGuardZone(stone(1, 12.0, 0)), false);     // short of hog
+  assert.equal(inFreeGuardZone(stone(1, 27.5, 0)), false);     // short of hog (28.1)
+  assert.equal(inFreeGuardZone(stone(1, 28.4, 0)), true);      // just past hog
 });
 
 test('five-rock rule protects opponent guards through stone five only', () => {
@@ -58,9 +68,11 @@ test('five-rock rule protects opponent guards through stone five only', () => {
 });
 
 test('hog line: short and untouched is out, touching or crossing stays', () => {
-  assert.equal(hogViolation(stone(0, SHEET.hogX - 1, 0), false), true);
-  assert.equal(hogViolation(stone(0, SHEET.hogX - 1, 0), true), false);
-  assert.equal(hogViolation(stone(0, SHEET.hogX + 0.5, 0), false), false);
+  // Absolute positions, not SHEET.hogX arithmetic: 27 m is short of the
+  // real 28.1 m hog; 28.6 m has crossed it fully (stone r 0.145).
+  assert.equal(hogViolation(stone(0, 27.0, 0), false), true);
+  assert.equal(hogViolation(stone(0, 27.0, 0), true), false);
+  assert.equal(hogViolation(stone(0, 28.6, 0), false), false);
   assert.equal(hogViolation(stone(0, 30.6, 0), false), false);  // guard weight
 });
 

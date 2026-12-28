@@ -195,11 +195,15 @@ function drawControls(now) {
   c.font = '800 13px system-ui'; c.fillStyle = '#9fd8ff';
   c.fillText('WEIGHT (↑↓ / wheel): ' + g.power.toFixed(2), mx, 610);
   rr(c, mx, 634, mw, 22, 9); c.fillStyle = 'rgba(255,255,255,.12)'; c.fill();
-  const zones = [[2.6, 3.05, '#57c7ff', 'GUARD'], [3.05, 3.6, '#69e58f', 'DRAW'], [3.9, 4.7, '#ff7a5c', 'HIT']];
+  // Guard weight floor: below ~2.85 the stone dies short of the hog
+  // line at 28.1 m and is hogged out, so the GUARD zone starts there.
+  const zones = [[2.85, 3.05, '#57c7ff', 'GUARD'], [3.05, 3.6, '#69e58f', 'DRAW'], [3.9, 4.7, '#ff7a5c', 'HIT']];
   zones.forEach(([a, b, col, lab]) => {
     const x = mx + (a - 2.4) / 2.4 * mw, w = (b - a) / 2.4 * mw;
     rr(c, x, 634, w, 22, 6); c.fillStyle = col; c.globalAlpha = 0.75; c.fill(); c.globalAlpha = 1;
-    c.font = '800 10.5px system-ui'; c.fillStyle = '#10233c'; c.textAlign = 'center';
+    // GUARD zone is narrow on the meter (2.85-3.05): shrink its label to fit.
+    c.font = '800 ' + (w < 40 ? '8.5' : '10.5') + 'px system-ui';
+    c.fillStyle = '#10233c'; c.textAlign = 'center';
     c.fillText(lab, x + w / 2, 649); c.textAlign = 'left';
   });
   const needle = mx + (g.power - 2.4) / 2.4 * mw;
@@ -220,7 +224,7 @@ function drawAim() {
   if (g.phase !== 'aim') return;
   const pts = predict();
   pts.forEach((p, i) => {
-    if (p.x < 11.2) return;
+    if (p.x < 21.7) return;   // camera left edge: guide starts on-frame
     c.beginPath(); c.arc(px(p.x), py(p.y), i === pts.length - 1 ? 11 : 5, 0, 6.29);
     c.fillStyle = i === pts.length - 1 ? 'rgba(227,63,78,.9)' : 'rgba(227,63,78,.55)'; c.fill();
   });
@@ -229,9 +233,12 @@ function drawAim() {
   c.strokeStyle = '#007d86'; c.lineWidth = 5; c.lineCap = 'round';
   c.beginPath(); c.moveTo(bx, by - 42); c.lineTo(bx, by + 4); c.stroke();
   rr(c, bx - 19, by + 2, 38, 11, 4); c.fillStyle = '#00b8b8'; c.fill();
+  // Label pill: plain teal text vanished against the blue house ring.
+  rr(c, bx - 36, by - 68, 72, 20, 9); c.fillStyle = 'rgba(255,255,255,.92)'; c.fill();
   c.font = '900 14px system-ui'; c.fillStyle = '#007d86'; c.textAlign = 'center';
-  c.fillText('BROOM', bx, by - 52); c.textAlign = 'left';
-  drawStone(c, makeStone(0, 12.1, 0));
+  c.fillText('BROOM', bx, by - 53); c.textAlign = 'left';
+  // Delivery preview stone entering past the hack arrow, left edge.
+  drawStone(c, makeStone(0, 22.65, 0));
 }
 function draw(now) {
   drawBackdrop(c, now);
@@ -330,8 +337,10 @@ addEventListener('keydown', e => {
 addEventListener('keyup', e => { if (e.key.toLowerCase() === 's') g.sweepHeld = false; });
 
 // Deterministic screenshot scenes: real game state, staged mid-action.
+// Numbers must be reachable in a real match: end 1 Aurora 2, end 2
+// Basalt 3 (hammer back to Aurora), so end 3 runs at 2-3, hammer Aurora.
 function stageShot(kind) {
-  g.end = 3; g.score = [4, 3]; g.endScores = [[2, 0], [2, 3]]; g.hammer = 0;
+  g.end = 3; g.score = [2, 3]; g.endScores = [[2, 0], [0, 3]]; g.hammer = 0;
   const put = (team, x, y, angle) => {
     const s = makeStone(team, x, y); s.angle = angle;
     s.trail = []; g.stones.push(s); return s;
@@ -342,30 +351,32 @@ function stageShot(kind) {
     put(0, 31.8, -0.85, 4.4); put(1, 37.3, 1.0, 0.9);
     const live = put(0, 26.4, -0.55, 0.8);
     live.moving = true; live.vx = 1.35; live.vy = 0.16; live.spin = 1;
-    // Long brush trail: pale unswept curl, then teal swept ice bending back.
+    // Long brush trail across the zoomed frame: pale unswept curl, then
+    // teal swept ice bending back toward the button.
     for (let i = 0; i <= 52; i++) {
       const bend = i < 28 ? -1.7 + i * 0.045 : -0.44 - (i - 28) * 0.005;
-      live.trail.push({ x: 12.7 + i * 0.265, y: bend, sweep: i > 28 ? 1 : 0 });
+      live.trail.push({ x: 21.9 + i * 0.088, y: bend, sweep: i > 28 ? 1 : 0 });
     }
     g.active = live; g.sweep = 1; g.phase = 'sliding';
-    g.stonesLeft = [3, 4];
+    g.stonesLeft = [3, 3]; g.thrown = 10; g.turn = 0;
     g.message = 'End 3 · Aurora sweeping hard — the line bends back toward the button.';
     announce('SWEEP! DRAW TO THE BUTTON', 'Basalt holds shot (gold, dashed) — this stone must curl inside it.');
   } else if (kind === 'aim') {
     put(1, 34.2, 0.35, 1.2); put(0, 35.3, -0.8, 2.6); put(1, 30.7, -0.25, 3.4);
     put(0, 33.4, 1.15, 0.4); put(1, 36.2, 0.9, 5.1); put(0, 31.9, 0.95, 2.0);
     put(1, 37.4, -0.7, 4.1);
-    g.phase = 'aim'; g.turn = 0; g.stonesLeft = [5, 5]; g.aimY = -0.85; g.power = 3.28; g.spin = 1;
+    g.phase = 'aim'; g.turn = 0; g.stonesLeft = [5, 4]; g.thrown = 7;
+    g.aimY = -0.85; g.power = 3.28; g.spin = 1;
     g.message = 'Your call: DRAW around the guard — broom wide, curl brings it home.';
     announce('END 3 · YOUR STONE', 'Dotted line is the predicted curl. Space / click to throw.');
   } else if (kind === 'end') {
     put(0, 34.45, 0.12, 1.2); put(0, 34.9, -0.62, 2.6); put(0, 33.8, 0.78, 0.4);
     put(1, 35.7, 0.55, 3.4); put(1, 33.1, -1.2, 5.1); put(1, 30.6, 0.3, 2.2);
     put(0, 36.3, -0.3, 4.4); put(1, 37.2, -0.9, 0.9);
-    g.phase = 'end-break'; g.stonesLeft = [0, 0];
-    g.endScores = [[2, 0], [2, 3], [3, 0]]; g.score = [7, 3];
+    g.phase = 'end-break'; g.stonesLeft = [0, 0]; g.thrown = 16;
+    g.endScores = [[2, 0], [0, 3], [3, 0]]; g.score = [5, 3]; g.hammer = 1;
     g.message = 'Three Aurora stones count — hammer flips to Basalt for end 4.';
-    announce('AURORA SCORES 3 POINTS', 'End 3 done · Aurora 7 — 3 Basalt · hammer to BAS. Click / Enter for end 4.', 999999);
+    announce('AURORA SCORES 3 POINTS', 'End 3 done · Aurora 5 — 3 Basalt · hammer to BAS. Click / Enter for end 4.', 999999);
   } else if (kind === 'takeout') {
     put(1, 34.35, 0.18, 1.2); put(0, 35.4, -0.9, 2.6); put(1, 33.3, 1.05, 3.4);
     put(0, 36.1, 0.7, 0.4); put(1, 30.8, -0.6, 2.2); put(0, 37.2, -0.25, 5.0);
@@ -373,7 +384,8 @@ function stageShot(kind) {
     live.moving = true; live.vx = 2.6; live.vy = 0.05; live.spin = -1;
     for (let i = 0; i <= 26; i++)
       live.trail.push({ x: 24.6 + i * 0.28, y: 0.62 - i * 0.023, sweep: i > 18 ? 1 : 0 });
-    g.active = live; g.phase = 'sliding'; g.stonesLeft = [2, 3]; g.call = 2; g.power = 4.35;
+    g.active = live; g.phase = 'sliding'; g.stonesLeft = [4, 4];
+    g.thrown = 8; g.turn = 0; g.call = 2; g.power = 4.35;
     g.message = 'Take-out weight: peel the gold shot stone clean out of the house.';
     announce('TAKE-OUT INCOMING!', 'Hit weight 4.35 — nose-on contact sends shot stone through the back.');
   }

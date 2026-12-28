@@ -1,18 +1,20 @@
 // Aurora Hammer — broadcast rink rendering (canvas, no assets).
 // One uniform scale for both axes, so the house is a true circle.
-// The camera crops to the playing stretch (hog line -> back line) and
-// fills the frame; the hack sits off-frame left, marked by an arrow.
+// The camera zooms on the playing end: delivery stretch, the hog line
+// 6.4 m in front of the tee, the free-guard zone and the house fill the
+// frame at ~69 px/m (house ~250 px across); the hack sits off-frame
+// left, marked by an arrow where stones enter.
 import { SHEET, RINGS } from './physics.js';
 import { isExtraEnd } from './rules.js';
 
 export const W = 1280, H = 720;
-const SCALE = 42;                 // px per sheet metre, x and y alike
-const VIEW_X0 = 11.0;             // sheet metre at the left ice edge
-const OX = 14, CY = 322;          // ice left edge, centre-line height
+const SCALE = 69;                 // px per sheet metre, x and y alike
+const VIEW_X0 = 21.5;             // sheet metre at the left ice edge
+const OX = 14, CY = 326;          // ice left edge, centre-line height
 export const px = x => OX + (x - VIEW_X0) * SCALE;
 export const py = y => CY + y * SCALE;
 export const invY = screenY => (screenY - CY) / SCALE;
-export const STONE_PX = 15;       // drawn stone radius (readability)
+export const STONE_PX = 17;       // drawn stone radius (readability)
 
 export const TEAMS = [
   { name: 'YOU · AURORA', short: 'AUR', color: '#e33f4e', dark: '#8f1d2c', glow: '#ffb3ba' },
@@ -62,20 +64,21 @@ export function drawBackdrop(c, t) {
   drawStands(c, t);
 }
 
-// Crowd rows and sponsor boards hugging the ice, so no frame area is bare.
+// One slim crowd row + sponsor boards: trimmed so the zoomed sheet
+// (69 px/m) owns the frame instead of the stands.
 function drawStands(c, t) {
-  const top = 92, boardY = 132;
+  const top = 90, boardY = 112;
   c.fillStyle = '#10283f';
   c.fillRect(0, top, W, boardY - top);
   const kit = ['#e33f4e', '#f2b63c', '#7ee8c7', '#d7ecff', '#9fd8ff', '#ffffff'];
-  for (let row = 0; row < 3; row++) {
+  for (let row = 0; row < 2; row++) {
     for (let i = 0; i < 118; i++) {
       const x = 8 + i * 10.8 + (row % 2) * 5;
       const bob = Math.sin(t / 420 + i * 1.31 + row * 2.2) * 1.4;
       c.fillStyle = kit[(i * 7 + row * 3) % kit.length];
       c.globalAlpha = 0.5 + ((i * 13 + row) % 5) / 9;
       c.beginPath();
-      c.arc(x, top + 9 + row * 11 + bob, 3.4, 0, 6.29);
+      c.arc(x, top + 6 + row * 9 + bob, 3.2, 0, 6.29);
       c.fill();
     }
   }
@@ -83,19 +86,19 @@ function drawStands(c, t) {
   const boards = ['AURORA HAMMER', 'CURLING UNDER THE LIGHTS', 'BASALT', 'SWEEP HARD', 'END BY END'];
   boards.forEach((label, i) => {
     const x = 14 + i * 252;
-    rr(c, x, boardY, 240, 24, 5);
+    rr(c, x, boardY, 240, 21, 5);
     c.fillStyle = i % 2 ? '#123a5e' : '#0e2c49';
     c.fill();
     c.strokeStyle = 'rgba(120,200,255,.35)';
     c.lineWidth = 1.2;
     c.stroke();
-    text(c, label, x + 120, boardY + 17, '900 14px system-ui',
+    text(c, label, x + 120, boardY + 15, '900 13px system-ui',
       i % 2 ? '#ffd94d' : '#9fd8ff', 'center');
   });
 }
 
 export function drawSheet(c) {
-  const iceL = OX, iceR = W - OX, iceT = 162, iceB = 494;
+  const iceL = OX, iceR = W - OX, iceT = 140, iceB = 558;
   const sheetT = py(-SHEET.width / 2), sheetB = py(SHEET.width / 2);
   c.save();
   c.shadowColor = 'rgba(0,0,0,.55)';
@@ -177,14 +180,14 @@ export function drawSheet(c) {
     c.lineWidth = 2;
     c.beginPath(); c.moveTo(iceL + 8, ny); c.lineTo(iceR - 8, ny); c.stroke();
   });
+  // Labels ride inside the top of the ice: the announcement banner
+  // owns the bottom strip, and hog->tee is only 6.4 m of label room.
   const labelFont = '800 14px system-ui', labelCol = 'rgba(25,60,100,.82)';
-  text(c, 'HOG LINE', px(SHEET.hogX), sheetB + 24, labelFont, labelCol, 'center');
-  text(c, 'FREE-GUARD ZONE · 5-ROCK RULE', px((SHEET.hogX + SHEET.teeX) / 2 - 1.6),
-    sheetB + 24, labelFont, 'rgba(20,90,160,.9)', 'center');
-  text(c, 'TEE', px(SHEET.teeX) + 52, sheetT - 12, labelFont, labelCol, 'center');
-  text(c, 'BACK LINE', px(SHEET.backX), sheetB + 24, labelFont, labelCol, 'center');
-  text(c, 'HOUSE · closest stone scores', px(SHEET.teeX), sheetB + 46,
-    '700 13px system-ui', 'rgba(25,60,100,.65)', 'center');
+  text(c, 'HOG LINE', px(SHEET.hogX), sheetT + 20, labelFont, labelCol, 'center');
+  text(c, 'FREE-GUARD ZONE · 5-ROCK', px((SHEET.hogX + SHEET.teeX) / 2),
+    sheetT + 20, labelFont, 'rgba(20,90,160,.9)', 'center');
+  text(c, 'TEE', px(SHEET.teeX) + 52, sheetT + 20, labelFont, labelCol, 'center');
+  text(c, 'BACK LINE', px(SHEET.backX) - 18, sheetT + 20, labelFont, labelCol, 'center');
 }
 
 export function drawStone(c, s, opts = {}) {
